@@ -49,6 +49,22 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+option(CAN_LOOPBACK "Use FDCAN1 internal loopback instead of the physical bus" OFF)
+option(CAN_TEST_TX "Periodically transmit a diagnostic CAN FD frame" OFF)
+option(APP_DEBUG "Enable application ITM/SWO diagnostic output" OFF)
+set(CAN_TEST_TX_ID "" CACHE STRING
+    "Extended CAN ID for CAN_TEST_TX; required only when CAN_TEST_TX=ON")
+
+if(CAN_TEST_TX)
+    if(CAN_TEST_TX_ID STREQUAL "")
+        message(FATAL_ERROR
+            "CAN_TEST_TX=ON requires CAN_TEST_TX_ID to avoid inventing a CAN ID")
+    endif()
+    if(NOT CAN_TEST_TX_ID MATCHES "^(0[xX][0-9a-fA-F]+|[0-9]+)$")
+        message(FATAL_ERROR "CAN_TEST_TX_ID must be a decimal or hexadecimal integer")
+    endif()
+endif()
+
 set(BOARD "FRONT" CACHE STRING "Sensor board variant (FRONT or REAR)")
 set_property(CACHE BOARD PROPERTY STRINGS FRONT REAR)
 
@@ -66,6 +82,7 @@ string(TOLOWER "${BOARD}" BOARD_NAME)
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
     App/Src/app_logic.cpp
+    App/Src/can_bus.cpp
     App/Src/dfu_trigger.c
     App/Src/usb_identity.c
     ${BOARD_SOURCE}
@@ -84,6 +101,21 @@ target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
     ${BOARD_DEFINE}
     APP_BOARD_NAME=\"${BOARD_NAME}\"
     APP_BUILD_TYPE=\"${CMAKE_BUILD_TYPE}\"
+    CAN_LOOPBACK=$<BOOL:${CAN_LOOPBACK}>
+    CAN_TEST_TX=$<BOOL:${CAN_TEST_TX}>
+    APP_DEBUG=$<BOOL:${APP_DEBUG}>
+)
+
+if(CAN_TEST_TX)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
+        CAN_TEST_TX_ID=${CAN_TEST_TX_ID}
+    )
+else()
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE CAN_TEST_TX_ID=0U)
+endif()
+
+target_compile_options(${CMAKE_PROJECT_NAME} PRIVATE
+    $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti -fno-threadsafe-statics>
 )
 
 # Remove wrong libob.a library dependency when using cpp files

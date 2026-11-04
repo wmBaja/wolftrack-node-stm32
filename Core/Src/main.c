@@ -25,6 +25,7 @@
 /* USER CODE BEGIN Includes */
 
 #include "dfu_trigger.h"
+#include "can_bus.h"
 #include "usb_identity.h"
 
 /* USER CODE END Includes */
@@ -153,6 +154,7 @@ int main(void)
 
   /* USER CODE BEGIN RTOS_QUEUES */
   /* add queues, ... */
+  (void)can_bus_init();
   /* USER CODE END RTOS_QUEUES */
 
   /* Create the thread(s) */
