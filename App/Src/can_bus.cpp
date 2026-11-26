@@ -9,6 +9,10 @@
 
 extern "C" FDCAN_HandleTypeDef hfdcan1;
 
+extern "C" {
+volatile CanBusDebugInfo g_can_bus_debug_info = {};
+}
+
 namespace {
 
 constexpr UBaseType_t kQueueDepth = 16U;
@@ -17,6 +21,8 @@ constexpr TickType_t kInitialRetryDelay = pdMS_TO_TICKS(100U);
 constexpr TickType_t kMaximumRetryDelay = pdMS_TO_TICKS(5000U);
 constexpr uint32_t kTxTaskStackWords = 256U;
 constexpr UBaseType_t kTxTaskPriority = tskIDLE_PRIORITY + 2U;
+constexpr uint32_t kNominalSamplePointPerMille = 875U;
+constexpr uint32_t kDataSamplePointPerMille = 750U;
 #if CAN_TEST_TX
 constexpr uint32_t kCanTestTxPeriodMs = 1000U;
 constexpr uint32_t kCanTestTxStackWords = 192U;
@@ -114,8 +120,10 @@ bool calculate_timing(const uint32_t clock_hz, const uint32_t bitrate,
                       const uint32_t max_prescaler,
                       const uint32_t min_seg1, const uint32_t max_seg1,
                       const uint32_t min_seg2, const uint32_t max_seg2,
+                      const uint32_t sample_point_per_mille,
                       BitTiming *const timing) {
-  if (clock_hz == 0U || bitrate == 0U || timing == nullptr) {
+  if (clock_hz == 0U || bitrate == 0U || sample_point_per_mille == 0U ||
+      sample_point_per_mille >= 1000U || timing == nullptr) {
     return false;
   }
 
@@ -130,7 +138,10 @@ bool calculate_timing(const uint32_t clock_hz, const uint32_t bitrate,
       continue;
     }
 
-    const uint32_t time_seg1 = ((time_quanta * 3U) / 4U) - 1U;
+    // The sample point includes the one-quanta sync segment, so TSEG1 is
+    // one less than the requested sample-point position.
+    const uint32_t time_seg1 =
+        ((time_quanta * sample_point_per_mille) / 1000U) - 1U;
     const uint32_t time_seg2 = time_quanta - 1U - time_seg1;
     if (time_seg1 < min_seg1 || time_seg1 > max_seg1 ||
         time_seg2 < min_seg2 || time_seg2 > max_seg2) {
@@ -160,11 +171,23 @@ bool configure_and_start_fdcan() {
   BitTiming nominal{};
   BitTiming data{};
   if (!calculate_timing(clock_hz, can_config.arbitration_bitrate, 512U,
-                        2U, 256U, 2U, 128U, &nominal) ||
+                        2U, 256U, 2U, 128U,
+                        kNominalSamplePointPerMille, &nominal) ||
       !calculate_timing(clock_hz, can_config.data_bitrate, 32U,
-                        1U, 32U, 1U, 16U, &data)) {
+                        1U, 32U, 1U, 16U,
+                        kDataSamplePointPerMille, &data)) {
     return false;
   }
+
+  g_can_bus_debug_info.fdcan_clock_hz = clock_hz;
+  g_can_bus_debug_info.nominal_prescaler = nominal.prescaler;
+  g_can_bus_debug_info.nominal_sync_jump_width = nominal.sync_jump_width;
+  g_can_bus_debug_info.nominal_time_seg1 = nominal.time_seg1;
+  g_can_bus_debug_info.nominal_time_seg2 = nominal.time_seg2;
+  g_can_bus_debug_info.data_prescaler = data.prescaler;
+  g_can_bus_debug_info.data_sync_jump_width = data.sync_jump_width;
+  g_can_bus_debug_info.data_time_seg1 = data.time_seg1;
+  g_can_bus_debug_info.data_time_seg2 = data.time_seg2;
 
   (void)HAL_FDCAN_DeInit(&hfdcan1);
   hfdcan1.Init.FrameFormat = FDCAN_FRAME_FD_BRS;
@@ -338,10 +361,12 @@ extern "C" bool can_bus_send(const CanFdFrame *const frame) {
       (!frame->ext && frame->id > 0x7FFU) ||
       (frame->ext && frame->id > 0x1FFFFFFFU)) {
     ++s_tx_drops;
+    g_can_bus_debug_info.tx_drop_count = s_tx_drops;
     return false;
   }
   if (xQueueSend(s_tx_queue, frame, 0U) != pdPASS) {
     ++s_tx_drops;
+    g_can_bus_debug_info.tx_drop_count = s_tx_drops;
     return false;
   }
   return true;
@@ -380,6 +405,7 @@ extern "C" void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *const hfdcan,
     CanFdFrame frame{};
     if (HAL_FDCAN_GetRxMessage(hfdcan, FDCAN_RX_FIFO0, &header, frame.data) != HAL_OK) {
       ++s_rx_drops;
+      g_can_bus_debug_info.rx_drop_count = s_rx_drops;
       break;
     }
 
@@ -388,6 +414,7 @@ extern "C" void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *const hfdcan,
     frame.len = can_fd_length_from_dlc(header.DataLength);
     if (xQueueSendFromISR(s_rx_queue, &frame, &higher_priority_task_woken) != pdPASS) {
       ++s_rx_drops;
+      g_can_bus_debug_info.rx_drop_count = s_rx_drops;
     }
   }
   portYIELD_FROM_ISR(higher_priority_task_woken);
